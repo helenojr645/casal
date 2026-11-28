@@ -58,7 +58,7 @@
   /* abas de baixo */
   .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--surface); border-top: 1px solid var(--line);
     padding-bottom: env(safe-area-inset-bottom, 0px); display: flex; justify-content: center; }
-  .tabs-in { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; max-width: 760px; }
+  .tabs-in { display: grid; grid-template-columns: repeat(5, 1fr); width: 100%; max-width: 760px; }
   .tabs button { height: var(--tabbar); border: 0; background: none; color: var(--faint); font-size: 12px; font-weight: 600; display: grid; place-items: center; gap: 0; cursor: pointer; padding: 6px 0; }
   .tabs svg { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   .tabs button[aria-selected="true"] { color: var(--text); }
@@ -193,6 +193,42 @@
   .login .erro { color: var(--out); min-height: 1.4em; }
   .login .voltar { background: none; border: 0; color: var(--muted); min-height: 44px; cursor: pointer; text-decoration: underline; }
   .carregando { display: grid; place-items: center; min-height: 60vh; color: var(--muted); }
+
+  /* aba "A pagar" */
+  .tot { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 16px 18px; display: grid; gap: 4px; }
+  .tot .k { font-size: 14px; color: var(--muted); font-weight: 600; }
+  .tot .big { font-family: var(--display); font-size: clamp(32px, 10vw, 42px); font-weight: 800; line-height: 1.1; white-space: nowrap; }
+  .tot .sub { font-size: 14px; color: var(--muted); } .tot .sub b { color: var(--out); }
+  .nao { background: #2b1618; border: 1px solid #6e2c30; border-radius: 14px; padding: 12px 14px; font-size: 15px; }
+  .nao b { color: var(--out); }
+  .grp-t { font-size: 13px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin: 0 2px 8px; }
+  .grp-t.atr { color: var(--out); }
+  .contas { display: grid; gap: 10px; }
+  .conta { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+  .conta.atr { border-color: color-mix(in srgb, var(--out) 45%, var(--line)); }
+  .conta-h { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+  .logo { width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center; font-weight: 800; font-size: 14px; color: #fff; background: #3a4656; }
+  .conta .nm { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conta .qd { font-size: 13px; color: var(--muted); }
+  .conta .qd.atr { color: var(--out); font-weight: 600; } .conta .qd.hoje { color: var(--warn); font-weight: 600; }
+  .conta .vl { font-family: var(--display); font-size: 19px; font-weight: 800; white-space: nowrap; text-align: right; }
+  .conta .vl small { display: block; font-family: var(--body); font-size: 12px; font-weight: 500; color: var(--faint); }
+  .conta .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .conta .btns .btn { flex: 1 1 auto; min-width: 0; padding-inline: 10px; font-size: 14px; }
+  .como { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 14px; display: grid; gap: 6px; }
+  .como .k { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+  .como .cod { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; color: var(--muted); }
+  .pagas-b { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .pagas-b > button.cab { width: 100%; min-height: 48px; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: none; border: 0; padding: 0 14px; font-weight: 600; cursor: pointer; }
+  .pagas-b .li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 15px; }
+  .pagas-b .li .s { font-size: 13px; color: var(--faint); }
+  .pagas-b .li .btn { min-height: 40px; font-size: 13px; padding-inline: 10px; }
+  .rodape { display: grid; gap: 10px; justify-items: center; text-align: center; padding-block: 4px; }
+  .rodape .btn { width: 100%; max-width: 360px; }
+  .rodape .av { font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .rodape .lk { background: none; border: 0; color: var(--heleno); font-weight: 600; min-height: 44px; padding: 0 6px; cursor: pointer; font-size: 13px; }
+  .vazio { text-align: center; padding: 30px 16px; color: var(--muted); display: grid; gap: 6px; }
+  .vazio b { color: var(--text); font-size: 17px; }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -212,7 +248,8 @@
   <main class="wrap" id="tela" style="padding-top:8px"></main>
   <nav class="tabs" role="tablist" aria-label="Seções">
     <div class="tabs-in">
-      <button role="tab" data-aba="mes" aria-selected="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>Mês</button>
+      <button role="tab" data-aba="pagar" aria-selected="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M7 15h4"/></svg>A pagar</button>
+      <button role="tab" data-aba="mes" aria-selected="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>Mês</button>
       <button role="tab" data-aba="atualizar" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Atualizar</button>
       <button role="tab" data-aba="divisao" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="5"/><circle cx="16" cy="12" r="5"/></svg>Divisão</button>
       <button role="tab" data-aba="historico" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Histórico</button>

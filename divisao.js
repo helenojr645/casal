@@ -12,6 +12,8 @@
   'use strict';
   function c(v) { return Math.round(v * 100); }
   function r(x) { return x / 100; }
+  // divisao.boleto aceita texto ('boleto') ou lista (['boleto','condominio']): a parte fixa da Ma vale sobre a soma do grupo
+  function idsBoleto(D) { var b = D.boleto; return Array.isArray(b) ? b : (b ? [b] : []); }
   function doMes(tab, mes) { return tab ? (mes in tab ? tab[mes] : tab.padrao || 0) : 0; }
   // valor conhecido mais recente ate o mes (estimativa para meses ainda sem fatura)
   function ultimoAte(tab, mes) {
@@ -82,12 +84,13 @@
     var movs = M.gerarMovimentos(estado, M.somaMeses(meses[0], -1), meses[meses.length - 1]);
     var casal = M.resumo(movs, cic), regra = {};
     estado.regras.forEach(function (x) { regra[x.id] = x; });
-    var atraso = 0, devendo = 0;
+    var atraso = 0, devendo = 0, bol = idsBoleto(D);
     return cic.map(function (p, i) {
       var m = p.id, doCiclo = movs.filter(function (x) { return x.data >= p.de && x.data <= p.ate && !x.transferencia; });
       function soma(f) { var t = 0; doCiclo.forEach(function (x) { if (f(x)) t += x.cents; }); return t; }
       function deRegra(id) { return -soma(function (x) { return x.regra === id; }) / 100; }
-      var casa = { boleto: deRegra(D.boleto), outras: 0, itens: {} };
+      var casa = { boleto: 0, outras: 0, itens: {} };
+      bol.forEach(function (id) { casa.boleto = r(c(casa.boleto) + c(deRegra(id))); });
       D.outras.forEach(function (id) { var v = deRegra(id); casa.itens[id] = v; casa.outras = r(c(casa.outras) + c(v)); });
       casa.aluguel = casa.boleto >= (D.aluguel || Infinity) ? D.aluguel : 0;
       var casaTotal = r(c(casa.boleto) + c(casa.outras));
@@ -122,7 +125,7 @@
         var v = -x.cents; if (x.regra === D.cartaoMa) v -= c(cartaoCheio);
         faturas[x.regra] = r((c(faturas[x.regra] || 0)) + v); cartoes += v;
       });
-      var outrosGastos = r(-soma(function (x) { return x.cents < 0 && x.grupo !== 'fatura' && x.regra !== D.boleto && D.outras.indexOf(x.regra) < 0 && !(!x.regra && x.caixa === 'ma'); }));
+      var outrosGastos = r(-soma(function (x) { return x.cents < 0 && x.grupo !== 'fatura' && bol.indexOf(x.regra) < 0 && D.outras.indexOf(x.regra) < 0 && !(!x.regra && x.caixa === 'ma'); }));
       var hCasa = r(c(parte.heleno) + c(falta));
       // o 'por fora' informado nao e movimento no motor (o casal ainda o conta como dinheiro); o avulso dela ja e
       var hFica = r(c(casal[i].resultado) - c(maFica) - c(fora));
@@ -136,7 +139,7 @@
         return doCiclo.filter(function (x) { return x.cents > 0 && x.regra && ehMa(x) === deMa; }).map(function (x) { return { d: x.data, v: x.cents, regra: x.regra }; }).sort(porData);
       };
       var saidasDe = function (comFaturas) {
-        return doCiclo.filter(function (x) { return x.cents < 0 && (x.regra === D.boleto || D.outras.indexOf(x.regra) >= 0 || (comFaturas && x.grupo === 'fatura')); })
+        return doCiclo.filter(function (x) { return x.cents < 0 && (bol.indexOf(x.regra) >= 0 || D.outras.indexOf(x.regra) >= 0 || (comFaturas && x.grupo === 'fatura')); })
           .map(function (x) { return { d: x.data, v: -x.cents, regra: x.regra }; }).sort(porData);
       };
       var rMa = rendas(true), rH = rendas(false), desc = c(fora) + c(avLev), cMaCasa = c(maBoleto) + c(maOutras);

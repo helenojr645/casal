@@ -8,8 +8,9 @@
   var MES_CURTO = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
   var SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 
-  var S = { token: null, pessoa: null, servidor: null, versao: 0, fila: [], estado: null, historico: [], aba: 'mes', mes: null, simular: false, modoConta: 'casa', calc: null, enviando: false, erroRede: false };
+  var S = { token: null, pessoa: null, servidor: null, versao: 0, fila: [], estado: null, historico: [], contas: null, contasEmVisto: null, aba: 'pagar', comoAberto: {}, pagasAbertas: false, mes: null, simular: false, modoConta: 'casa', calc: null, enviando: false, erroRede: false };
   var $ = function (id) { return document.getElementById(id); };
+  var DEMO = /[?&]demo=1/.test(location.search);
 
   // ---------- utilidades ----------
   function brl(v) { if (v == null) return '—'; var s = Math.abs(v).toFixed(2).split('.'); return (v < -0.004 ? '−' : '') + 'R$ ' + s[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ',' + s[1]; }
@@ -46,14 +47,24 @@
   // estado mostrado = ultimo estado do servidor + mudancas ainda a caminho (aparecem na hora)
   function recompor() {
     var e = clone(S.servidor);
-    S.fila.forEach(function (f) { try { Op.aplicar(e, f.op); } catch (x) { /* ja nao se aplica: o servidor vai recusar */ } });
+    S.fila.forEach(function (f) { try { aplicarOp(e, f.op); } catch (x) { /* ja nao se aplica: o servidor vai recusar */ } });
     S.estado = e; S.calc = null;
+  }
+  // no modo demonstracao a operacao marcarConta e aplicada aqui mesmo (nao ha servidor)
+  function aplicarOp(e, op) {
+    if (DEMO && op.tipo === 'marcarConta') return demoMarcar(e, op);
+    return Op.aplicar(e, op);
+  }
+  function demoMarcar(e, o) {
+    e.marcasContas = e.marcasContas || {};
+    e.marcasContas[o.itemId] = { pago: !!o.pago, data: o.data, quando: new Date().toISOString() };
+    return (o.pago ? 'marcou como paga ' : 'desmarcou ') + o.itemId;
   }
   function operar(op, depois) {
     op = Object.assign({}, op, { autor: S.pessoa });
     // o id do que e criado nasce aqui, uma vez so: celular e servidor usam o mesmo (apagar logo depois funciona)
     if ((op.tipo === 'avulso' || op.tipo === 'novaConta') && !op.id) op.id = (op.tipo === 'avulso' ? 'av-' : 'ct-') + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-    try { Op.aplicar(clone(S.estado), op); } catch (x) { toast(x.message, true); return false; }
+    try { aplicarOp(clone(S.estado), op); } catch (x) { toast(x.message, true); return false; }
     op.opId = 'op-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     S.fila.push({ op: op, depois: depois });
     guardarFila(); seguro(function () { recompor(); render(); }); marcaSync();
@@ -75,6 +86,7 @@
       if (sessaoCaiu(r)) return sair('Sua sessão expirou. Digite o PIN: ' + S.fila.length + ' mudança(s) guardada(s) serão enviadas em seguida.');
       S.fila.shift(); guardarFila();
       if (r.estado) { S.servidor = r.estado; S.versao = r.versao; }
+      if (r.contas !== undefined) { S.contas = r.contas; S.contasEmVisto = r.contas ? r.contas.em : null; }
       if (r.erro) toast(r.erro, true);
       else if (!r.repetida) {
         S.historico.unshift({ quando: agoraLocal(), quem: NOME[S.pessoa], texto: r.texto });
@@ -98,16 +110,20 @@
     sp.textContent = S.fila.length ? (S.erroRede ? 'Sem conexão · ' + S.fila.length + ' a enviar' : 'Salvando…') : S.erroRede ? 'Sem conexão' : 'Salvo';
   }
   function atualizarDoServidor(forcar) {
+    if (DEMO) return Promise.resolve();
     if (S.token && S.fila.length && !S.enviando) { enviarFila(); return Promise.resolve(); }
     if (!S.token || S.fila.length || document.hidden) return Promise.resolve();
     return api({ acao: 'versao', token: S.token }).then(function (r) {
       if (sessaoCaiu(r)) return sair('Sua sessão expirou. Digite o PIN de novo.');
       S.erroRede = false; marcaSync();
-      if (!forcar && r.versao === S.versao) return;
+      var contasNovas = r.contasEm !== undefined && r.contasEm !== S.contasEmVisto; // o robo mandou contas novas
+      if (!forcar && r.versao === S.versao && !contasNovas) return;
       return api({ acao: 'estado', token: S.token }).then(function (e) {
         if (e.erro || S.fila.length || e.versao < S.versao) return;
         var mudou = e.versao !== S.versao;
         S.servidor = e.estado; S.versao = e.versao; S.historico = e.historico || S.historico;
+        if (e.contas !== undefined) S.contas = e.contas;
+        S.contasEmVisto = r.contasEm !== undefined ? r.contasEm : (S.contas ? S.contas.em : null);
         seguro(function () { recompor(); render(); });
         if (mudou && !forcar) toast('Atualizado com o que o outro mudou');
       });
@@ -148,6 +164,10 @@
   // ---------- render ----------
   function render() {
     if (!S.estado) return;
+    Array.prototype.forEach.call(document.querySelectorAll('.tabs button'), function (b) { b.setAttribute('aria-selected', b.getAttribute('data-aba') === S.aba ? 'true' : 'false'); });
+    $('months').hidden = S.aba === 'pagar';
+    if (S.aba === 'pagar') { $('tela').innerHTML = telaPagar(); return; }
+    if (DEMO) { $('tela').innerHTML = '<div class="vazio"><b>Modo demonstração</b>Só a aba "A pagar" funciona aqui.</div>'; return; }
     var C = calc();
     if (!S.mes || C.meses.indexOf(S.mes) < 0) S.mes = C.mHoje;
     $('months').innerHTML = C.meses.map(function (m) {
@@ -160,6 +180,221 @@
   function centralizaMes() {
     var b = document.querySelector('#months button[aria-pressed="true"]');
     if (b && b.scrollIntoView) b.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }
+
+
+  // ---------- aba "A pagar" (contas que o robo de e-mail le; dados vem em S.contas, o campo `contas` do nivel de cima da resposta do servidor) ----------
+  // fonte do robo -> regra do Casal (tabela do CONTRATO-CONTAS.md). Fonte fora da tabela so registra a marca.
+  var FONTE_REGRA = { aluguel: 'boleto', condominio: 'condominio', enel: 'agualuz', comgas: 'gas', claro: 'internet', xp: 'xp', nubank: 'nu', btg: 'btg' };
+  var SIGLA = { aluguel: ['SR', '#4c63d8'], condominio: ['ZG', '#7a5ad6'], enel: ['EN', '#14996c'], comgas: ['CG', '#1f6fb8'], claro: ['CL', '#c9302a'], porto: ['PB', '#1b86c4'], xp: ['XP', '#2e2e2e'], btg: ['BTG', '#244aa3'], nubank: ['NU', '#8326c2'] };
+  function sigla(f) { var m = SIGLA[f] || [String(f || '?').slice(0, 2).toUpperCase(), '#3a4656']; return '<span class="logo" style="background:' + m[1] + '" aria-hidden="true">' + esc(m[0]) + '</span>'; }
+  function dEntre(a, b) { return Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 864e5); }
+  // pago = marca feita no app (vence) > confirmacao da regra do Casal (regra|mes) > pago do snapshot do robo
+  function contagemRegraMes() {
+    var n = {}, l = (S.contas && S.contas.snapshot && S.contas.snapshot.contas) || [];
+    l.forEach(function (x) {
+      var rg = FONTE_REGRA[x.fonte]; if (!rg || x.previsto || x.naoPague || !x.vencimento) return;
+      var k = rg + '|' + x.vencimento.slice(0, 7); n[k] = (n[k] || 0) + 1;
+    });
+    return n;
+  }
+  function pagoEmDe(it, marcas) {
+    var m = marcas[it.id];
+    if (m) return m.pago ? String(m.data || hoje()).slice(0, 10) : null;
+    // a confirmacao e da REGRA no mes: so vale para o item quando ele e o UNICO item real daquela regra+mes
+    // (com 2 boletos no mesmo mes, confirmar um nao pode esconder o outro; ai vale so a marca/pago de cada item)
+    var rg = FONTE_REGRA[it.fonte], ch = rg && it.vencimento && rg + '|' + it.vencimento.slice(0, 7);
+    var cf = ch && S.estado.confirmacoes && S.estado.confirmacoes[ch] && contagemRegraMes()[ch] === 1 && S.estado.confirmacoes[ch];
+    if (cf) return String(cf.pagoEm || cf.data || hoje()).slice(0, 10);
+    return it.pago ? String(it.pago).slice(0, 10) : null;
+  }
+  function idadeTx(iso) {
+    var t = new Date(String(iso).replace(' ', 'T')).getTime(); if (isNaN(t)) return null;
+    var min = (Date.now() - t) / 6e4; if (min < 0) min = 0;
+    var tx = min < 2 ? 'agora' : min < 60 ? 'há ' + Math.round(min) + ' min' : min < 48 * 60 ? 'há ' + Math.round(min / 60) + ' h' : 'há ' + Math.round(min / 1440) + ' dias';
+    return { tx: tx, velho: min > 26 * 60 };
+  }
+  function contasDoApp() {
+    var c = S.contas; if (!c || !c.snapshot) return null;
+    var marcas = S.estado.marcasContas || {}, tudo = (c.snapshot.contas || []).filter(function (it) { return !it.previsto; }), h = hoje();
+    var r = { em: c.em, aberto: [], pagas: [], nao: [], avisos: (c.snapshot.robo && c.snapshot.robo.avisos) || [], porId: {} };
+    tudo.forEach(function (it) {
+      r.porId[it.id] = it;
+      if (it.naoPague) { if (!it.vencimento || dEntre(h, it.vencimento) >= -45) r.nao.push(it); return; }
+      var pe = pagoEmDe(it, marcas), x = Object.assign({}, it, { pagoEm: pe });
+      if (pe) { if (dEntre(pe, h) <= 30) r.pagas.push(x); } else r.aberto.push(x);
+    });
+    r.aberto.sort(function (a, b) { return (a.vencimento || '9') < (b.vencimento || '9') ? -1 : (a.vencimento || '9') > (b.vencimento || '9') ? 1 : 0; });
+    r.pagas.sort(function (a, b) { return a.pagoEm < b.pagoEm ? 1 : -1; });
+    return r;
+  }
+  function quando(it) {
+    if (!it.vencimento) return ['', 'sem data'];
+    var d = dEntre(hoje(), it.vencimento);
+    if (d < 0) return ['atr', 'venceu há ' + (-d) + (d === -1 ? ' dia' : ' dias') + ' · ' + ddmm(it.vencimento)];
+    if (d === 0) return ['hoje', 'vence hoje'];
+    if (d === 1) return ['hoje', 'vence amanhã'];
+    return ['', 'vence ' + semana(it.vencimento) + ', ' + ddmm(it.vencimento)];
+  }
+  function cardConta(it) {
+    var q = quando(it), atr = q[0] === 'atr', aberto = !!S.comoAberto[it.id];
+    var val = it.valor == null ? '<span class="vl">ver no app<small>valor não veio</small></span>' : '<span class="vl num">' + brl(it.valor) + (it.minimo ? '<small>mín. ' + brl(it.minimo) + '</small>' : '') + '</span>';
+    var h = '<article class="conta' + (atr ? ' atr' : '') + '"><div class="conta-h">' + sigla(it.fonte) + '<div style="min-width:0"><div class="nm">' + esc(it.nome) + '</div><div class="qd ' + q[0] + '">' + esc(q[1]) + '</div></div>' + val + '</div>';
+    if (it.alerta) h += '<div class="alerta"><b>Confira:</b> ' + esc(it.alerta) + '</div>';
+    if (aberto) {
+      h += '<div class="como">' + (it.como ? '<span class="k">Como pagar</span><span>' + esc(it.como) + '</span>' : '') +
+        (it.conferencia ? '<span class="k">Confira na tela do banco</span><span>' + esc(it.conferencia) + '</span>' : '') +
+        (it.codigo ? '<span class="k">' + (it.tipoCodigo === 'pix' ? 'Pix copia e cola' : 'Linha digitável') + '</span><span class="cod">' + esc(it.codigo) + '</span>' : '') +
+        (!it.como && !it.conferencia && !it.codigo ? '<span>Pague pelo app do emissor.</span>' : '') + '</div>';
+    }
+    h += '<div class="btns">' + (it.codigo && !it.alerta ? '<button type="button" class="btn" data-copiar="' + esc(it.id) + '">Copiar ' + (it.tipoCodigo === 'pix' ? 'Pix' : 'código') + '</button>' : '') +
+      '<button type="button" class="btn" data-como="' + esc(it.id) + '" aria-expanded="' + aberto + '">' + (aberto ? 'Esconder' : 'Como pagar') + '</button>' +
+      '<button type="button" class="btn ok" data-pagar="' + esc(it.id) + '">Marcar pago</button></div></article>';
+    return h;
+  }
+  function telaPagar() {
+    var C = contasDoApp(), h = '';
+    if (!C) {
+      h += '<div class="vazio"><b>Ainda sem contas</b>O robô ainda não mandou as contas. Elas aparecem aqui assim que ele rodar (de hora em hora, das 8h às 21h).</div>';
+    } else {
+      var tot = 0, sem = 0, atr = C.aberto.filter(function (x) { return x.vencimento && x.vencimento < hoje(); });
+      C.aberto.forEach(function (x) { if (x.valor == null) sem++; else tot += x.valor; });
+      h += '<section class="tot" aria-label="Total a pagar"><span class="k">Total a pagar</span><span class="big num">' + (C.aberto.length ? brl(tot) : 'Nada a pagar') + '</span><span class="sub">' +
+        (C.aberto.length ? C.aberto.length + (C.aberto.length === 1 ? ' conta' : ' contas') : 'Tudo em dia') +
+        (atr.length ? ' · <b>' + atr.length + (atr.length === 1 ? ' atrasada' : ' atrasadas') + '</b>' : '') +
+        (sem ? ' · ' + sem + ' sem valor (veja no app do banco)' : '') + '</span></section>';
+      C.nao.forEach(function (it) { h += '<div class="nao"><b>Não pague:</b> ' + esc(it.nome) + (it.valor != null ? ' ' + brl(it.valor) : '') + ' — ' + esc(it.naoPague) + '</div>'; });
+      C.avisos.forEach(function (a) { h += '<div class="alerta">⚠️ ' + esc(a) + '</div>'; });
+      if (C.aberto.length) {
+        if (atr.length) h += '<div><h2 class="grp-t atr">Atrasadas</h2><div class="contas">' + atr.map(cardConta).join('') + '</div></div>';
+        var resto = C.aberto.filter(function (x) { return atr.indexOf(x) < 0; });
+        if (resto.length) h += '<div>' + (atr.length ? '<h2 class="grp-t">A vencer</h2>' : '') + '<div class="contas">' + resto.map(cardConta).join('') + '</div></div>';
+      } else h += '<div class="vazio"><b>Tudo pago</b>Quando chegar conta nova, ela aparece aqui.</div>';
+      if (C.pagas.length) {
+        var ab = S.pagasAbertas;
+        h += '<div class="pagas-b"><button type="button" class="cab" data-pagas="1" aria-expanded="' + ab + '"><span>Pagas recentes (' + C.pagas.length + ')</span><span aria-hidden="true">' + (ab ? '▴' : '▾') + '</span></button>' +
+          (ab ? C.pagas.map(function (it) {
+            return '<div class="li"><div style="min-width:0"><div>' + esc(it.nome) + '</div><div class="s">pago em ' + ddmm(it.pagoEm) + (it.valor != null ? ' · ' + brl(it.valor) : '') + '</div></div><button type="button" class="btn" data-desfazerpago="' + esc(it.id) + '">Desfazer</button></div>';
+          }).join('') : '') + '</div>';
+      }
+    }
+    h += '<footer class="rodape">';
+    if (C && C.em) { var i = idadeTx(C.em); if (i) h += '<p class="small"' + (i.velho ? ' style="color:var(--warn)"' : '') + '>Contas atualizadas ' + i.tx + (i.velho ? ' — o robô está atrasado' : '') + '</p>'; }
+    h += avisosHtml() + '</footer>';
+    return h;
+  }
+  function marcarPago(it, pago, data) {
+    var mes = it.vencimento ? it.vencimento.slice(0, 7) : hoje().slice(0, 7), op = { tipo: 'marcarConta', itemId: it.id, mes: mes, pago: !!pago, data: data || hoje() };
+    if (FONTE_REGRA[it.fonte]) op.regra = FONTE_REGRA[it.fonte];
+    return operar(op, function () {});
+  }
+  function copiarTxt(txt) {
+    function ok() { toast('Copiado — cole no app do banco'); }
+    function plano() {
+      var ta = document.createElement('textarea'); ta.value = txt; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, txt.length);
+      try { document.execCommand('copy'); ok(); } catch (e) { toast('Não consegui copiar. Segure o código para selecionar.', true); }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(txt).then(ok, plano); else plano();
+  }
+  function acaoPagar(t) {
+    var C = contasDoApp(); if (!C) return false;
+    var id, it;
+    if (t.hasAttribute('data-copiar')) { it = C.porId[t.getAttribute('data-copiar')]; if (it && it.codigo) copiarTxt(it.codigo); return true; }
+    if (t.hasAttribute('data-como')) { id = t.getAttribute('data-como'); S.comoAberto[id] = !S.comoAberto[id]; render(); return true; }
+    if (t.hasAttribute('data-pagas')) { S.pagasAbertas = !S.pagasAbertas; render(); return true; }
+    if (t.hasAttribute('data-pagar')) {
+      it = C.porId[t.getAttribute('data-pagar')]; if (!it) return true;
+      if (marcarPago(it, true)) toast('Pago: ' + it.nome, false, function () { marcarPago(it, false); });
+      return true;
+    }
+    if (t.hasAttribute('data-desfazerpago')) {
+      it = C.porId[t.getAttribute('data-desfazerpago')]; if (!it) return true;
+      var antes = pagoEmDe(it, S.estado.marcasContas || {});
+      if (marcarPago(it, false)) toast('Pagamento desmarcado', false, function () { marcarPago(it, true, antes || hoje()); });
+      return true;
+    }
+    return false;
+  }
+
+  // ---------- avisos no aparelho (Web Push; o servidor guarda quem e o dono pela sessao) ----------
+  function pushPode() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+  function ehIOS() { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function instalado() { return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; }
+  function chavePush() { return 'casal-push-' + (S.pessoa || ''); }
+  function lsPush() { try { return JSON.parse(localStorage.getItem(chavePush()) || 'null'); } catch (e) { return null; } }
+  function b64Bytes(b) {
+    var x = atob(b.replace(/-/g, '+').replace(/_/g, '/') + '===='.slice((b.length % 4) || 4)), o = new Uint8Array(x.length);
+    for (var i = 0; i < x.length; i++) o[i] = x.charCodeAt(i); return o;
+  }
+  function mesmaChave(sub, chave) {
+    try {
+      var cur = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null, w = b64Bytes(chave);
+      if (!cur || cur.length !== w.length) return false;
+      for (var i = 0; i < w.length; i++) if (cur[i] !== w[i]) return false;
+      return true;
+    } catch (e) { return false; }
+  }
+  function nomeAparelho() { return ehIOS() ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : /Windows/.test(navigator.userAgent) ? 'PC' : 'Navegador'; }
+  function avisosHtml() {
+    if (DEMO) return '<p class="av">Modo demonstração: os avisos ficam desligados.</p>';
+    if (!pushPode()) {
+      return ehIOS() && !instalado()
+        ? '<p class="av"><b>Avisos no iPhone:</b> toque em Compartilhar → <b>Adicionar à Tela de Início</b> e abra o Casal pelo ícone. Aí aparece o botão para ligar.</p>'
+        : '<p class="av">Este navegador não mostra notificações. No iPhone precisa do iOS 16.4 ou mais novo.</p>';
+    }
+    if (Notification.permission === 'denied') return '<p class="av">As notificações do Casal estão bloqueadas. ' + (ehIOS() ? 'Ajustes → Notificações → Casal → Permitir.' : 'Libere nas configurações do site (cadeado ao lado do endereço).') + '</p>';
+    if (lsPush() && Notification.permission === 'granted') return '<p class="av">Avisos ligados neste aparelho · <button type="button" class="lk" data-push="teste">Testar</button> · <button type="button" class="lk" data-push="off">Desligar</button></p>';
+    return '<button type="button" class="btn cheio" data-push="on">Receber avisos neste aparelho</button>';
+  }
+  function assinar(antigo) {
+    var chave;
+    return api({ acao: 'pushChave', token: S.token }).then(function (j) {
+      if (!j.ok) throw new Error(j.erro || 'O servidor recusou.');
+      chave = j.publicKey; return navigator.serviceWorker.ready;
+    }).then(function (reg) {
+      return reg.pushManager.getSubscription().then(function (sub) {
+        if (sub && !mesmaChave(sub, chave)) return sub.unsubscribe().then(function () { return null; });
+        return sub;
+      }).then(function (sub) { return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64Bytes(chave) }); });
+    }).then(function (sub) {
+      return api({ acao: 'inscrever', token: S.token, sub: sub.toJSON(), nome: nomeAparelho(), antigo: antigo && antigo !== sub.endpoint ? antigo : undefined }).then(function (j) {
+        if (!j.ok) throw new Error(j.erro || 'O servidor recusou.');
+        try { localStorage.setItem(chavePush(), JSON.stringify({ endpoint: sub.endpoint })); } catch (e) {}
+        return sub;
+      });
+    });
+  }
+  function acaoPush(qual) {
+    if (qual === 'on') {
+      // pedir a permissao direto no toque: o iPhone recusa se vier depois de uma espera
+      Notification.requestPermission().then(function (p) {
+        if (p !== 'granted') { render(); toast('Sem permissão, não dá para avisar', true); return; }
+        toast('Ligando avisos…');
+        return assinar().then(function () { render(); toast('Avisos ligados neste aparelho'); testarPush(true); });
+      }).catch(function (e) { render(); toast('Não consegui ligar: ' + (e && e.message ? e.message : 'erro'), true); });
+    } else if (qual === 'teste') testarPush(false);
+    else {
+      var p = lsPush(); try { localStorage.removeItem(chavePush()); } catch (e) {} render();
+      navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (x) { if (x) x.unsubscribe(); }).catch(function () {});
+      if (p) api({ acao: 'desinscrever', token: S.token, endpoint: p.endpoint }).catch(function () {});
+      toast('Avisos desligados neste aparelho');
+    }
+  }
+  function testarPush(quieto) {
+    var p = lsPush(); if (!p) return;
+    api({ acao: 'pushTeste', token: S.token, endpoint: p.endpoint }).then(function (j) {
+      if (!quieto) toast(j.ok && j.enviados ? 'Aviso de teste enviado' : 'O aviso de teste não saiu. Desligue e ligue de novo.', !(j.ok && j.enviados));
+    }, function () { if (!quieto) toast('Sem conexão', true); });
+  }
+  // a Apple e o Google as vezes trocam a assinatura: reenvia ao abrir (no maximo 1x por hora; o servidor nao duplica)
+  var ultManter = 0;
+  function manterAvisos() {
+    var p = lsPush();
+    if (DEMO || !p || !S.token || !pushPode() || Notification.permission !== 'granted' || Date.now() - ultManter < 36e5) return;
+    ultManter = Date.now();
+    assinar(p.endpoint).catch(function () { ultManter = 0; });
   }
 
   function chip(st) { return st ? '<span class="chip ' + st[0] + '">' + st[1] + '</span>' : ''; }
@@ -368,11 +603,14 @@
   function cartaoCasa(X) {
     var D = S.estado.divisao, maPaga = Math.round((X.ma.boleto + X.ma.outras) * 100) / 100, hPaga = Math.max(0, Math.round((X.casaTotal - maPaga) * 100) / 100);
     var combMa = Math.min(X.parte.ma, X.casaTotal), combH = Math.max(0, X.parte.heleno);
-    var fora = S.estado.regras.filter(function (r) { return r.casa && r.id !== D.boleto && D.outras.indexOf(r.id) < 0; }).map(function (r) { return esc(r.nome); });
+    var bol = Op.idsBoleto(D), fora = S.estado.regras.filter(function (r) { return r.casa && bol.indexOf(r.id) < 0 && D.outras.indexOf(r.id) < 0; }).map(function (r) { return esc(r.nome); });
     if (!(X.casaTotal > 0)) return '';
     function row(k, v, cls, cor) { return '<div class="' + (cls || '') + '"><dt>' + (cor ? '<i class="quem" style="background:' + cor + '"></i>' : '') + k + '</dt><dd class="num">' + v + '</dd></div>'; }
-    var rb = regra(D.boleto);
-    var itens = row(esc(rb ? rb.nome : 'Boleto do apê'), brl(X.casa.boleto)) + D.outras.map(function (id) {
+    var movsMes = dadosMes(S.mes).movs;
+    function doBoleto(id) { var t = 0; movsMes.forEach(function (x) { if (x.regra === id) t += x.cents; }); return -t / 100; }
+    var itens = (bol.length > 1
+      ? bol.map(function (id) { var r = regra(id); return row(esc(r ? r.nome : id), brl(doBoleto(id))); }).join('')
+      : row(esc((regra(bol[0]) || {}).nome || 'Boleto do apê'), brl(X.casa.boleto))) + D.outras.map(function (id) {
       var r = regra(id); return X.casa.itens[id] ? row(esc(r ? r.nome : id), brl(X.casa.itens[id])) : '';
     }).join('');
     return '<section class="sec"><h2>Contas da casa</h2><div class="card"><div><div class="big num">' + brl(X.casaTotal) + '</div><span class="small">contas da casa em ' + nomeMes(S.mes).toLowerCase() + '</span></div>' +
@@ -382,7 +620,7 @@
       row('Heleno paga (' + pct(hPaga, X.casaTotal) + ')', brl(hPaga), '', 'var(--heleno)') + '</dl>' +
       '<p class="small">Pelo combinado: ' + pct(combMa, X.casaTotal) + ' dela e ' + pct(combH, X.casaTotal) + ' dele.' + (X.ma.entra > 0 && X.heleno.entra > 0 ? ' Isso é ' +
       pct(combMa, X.ma.entra) + ' da renda dela e ' + pct(combH, X.heleno.entra) + ' da dele.' : '') + '</p>' +
-      (fora.length ? '<p class="small">Aqui entram só o boleto do apê e as contas divididas pelo combinado. ' + fora.join(', ') + ' não ' + (fora.length > 1 ? 'entram' : 'entra') + ' nesta divisão.</p>' : '') + '</div></section>';
+      (fora.length ? '<p class="small">Aqui entram só o boleto do apê' + (bol.length > 1 ? ' (aluguel e condomínio)' : '') + ' e as contas divididas pelo combinado. ' + fora.join(', ') + ' não ' + (fora.length > 1 ? 'entram' : 'entra') + ' nesta divisão.</p>' : '') + '</div></section>';
   }
 
   // simulacao: uma conta so da casa, para onde cada um manda a sua parte
@@ -614,16 +852,17 @@
   }
   function iniciar(r) {
     S.token = r.token; S.pessoa = r.pessoa; S.servidor = r.estado; S.versao = r.versao; S.historico = r.historico || [];
+    S.contas = r.contas || null; S.contasEmVisto = S.contas ? S.contas.em : null;
     S.fila = lerFila(r.pessoa).map(function (f) { return { op: f.op }; }); S.erroRede = false;
     seguro(recompor);
     $('login').hidden = true; $('app').hidden = false; $('login').innerHTML = '';
     $('titulo').textContent = NOME[S.pessoa]; $('eu-cor').style.background = COR[S.pessoa];
-    S.mes = null; seguro(render); centralizaMes(); marcaSync();
+    S.mes = null; S.aba = 'pagar'; seguro(render); centralizaMes(); marcaSync(); manterAvisos();
     if (S.fila.length) { toast('Enviando ' + S.fila.length + ' mudança(s) que tinham ficado guardadas…'); enviarFila(); }
   }
   function sair(msg) {
     guardarFila(); clearTimeout(tentaDeNovo);
-    S.token = null; S.estado = null; S.servidor = null; S.fila = []; S.enviando = false; L.pin = ''; L.primeiro = null; L.modo = 'entrar';
+    S.token = null; S.estado = null; S.servidor = null; S.contas = null; S.fila = []; S.enviando = false; L.pin = ''; L.primeiro = null; L.modo = 'entrar';
     telaLogin(msg);
   }
 
@@ -637,6 +876,8 @@
     if (t.hasAttribute('data-k')) return tecla(t.getAttribute('data-k'));
     if (t.hasAttribute('data-trocar')) { L.pessoa = null; return telaLogin(); }
     if (t.hasAttribute('data-mes')) { S.mes = t.getAttribute('data-mes'); render(); window.scrollTo(0, 0); return; }
+    if (t.hasAttribute('data-push')) return acaoPush(t.getAttribute('data-push'));
+    if (S.aba === 'pagar' && (t.hasAttribute('data-copiar') || t.hasAttribute('data-como') || t.hasAttribute('data-pagas') || t.hasAttribute('data-pagar') || t.hasAttribute('data-desfazerpago'))) { acaoPagar(t); return; }
     if (t.hasAttribute('data-aba')) { S.aba = t.getAttribute('data-aba'); render(); window.scrollTo(0, 0); if (S.aba === 'historico') atualizarDoServidor(true); return; }
     if (t.hasAttribute('data-sim')) { S.simular = t.getAttribute('data-sim') === '1'; S.calc = null; render(); return; }
     if (t.id === 'sync') { atualizarDoServidor(true); return; }
@@ -657,10 +898,43 @@
   window.addEventListener('online', function () { espera = 3000; if (S.fila.length) enviarFila(); else atualizarDoServidor(); });
   setInterval(function () { atualizarDoServidor(); }, 20000);
 
+  // ---------- modo demonstracao (?demo=1): dados INVENTADOS, sem servidor ----------
+  function demoIniciar() {
+    var h = new Date(); h.setHours(12, 0, 0, 0);
+    function dd(n) { var d = new Date(h); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+    var contas = [
+      { id: 'd1', fonte: 'enel', categoria: 'consumo', nome: 'Conta de luz', valor: 84.3, vencimento: dd(0), codigo: '000000000000000000000000000000000000000000000000', tipoCodigo: 'linha', como: 'Código de barras ou app da distribuidora.', conferencia: 'Convênio de concessionária' },
+      { id: 'd2', fonte: 'aluguel', categoria: 'moradia', nome: 'Aluguel + IPTU', valor: 2987.65, vencimento: dd(1), codigo: '11111111112222222222333333333344444444444444444', tipoCodigo: 'linha', como: 'Pague pelo app do banco com o código.', conferencia: 'Banco 341 · Imobiliária Exemplo LTDA' },
+      { id: 'd3', fonte: 'claro', categoria: 'consumo', nome: 'Internet', valor: 99.9, vencimento: dd(-4), codigo: 'PIX-DEMO-FICTICIO-000000000000', tipoCodigo: 'pix', como: 'Pix copia e cola.', conferencia: 'Recebedor: Claro S/A' },
+      { id: 'd4', fonte: 'xp', categoria: 'cartao', nome: 'Cartão XP', valor: 640.12, minimo: 96.02, vencimento: dd(-2), como: 'App do banco › Cartões › Pagar fatura.' },
+      { id: 'd5', fonte: 'nubank', categoria: 'cartao', nome: 'Cartão Nubank', valor: null, vencimento: dd(5), como: 'App › Pagar fatura.' },
+      { id: 'd6', fonte: 'btg', categoria: 'cartao', nome: 'Cartão BTG', valor: 1210.4, vencimento: dd(8), como: 'App › Cartão › Pagar.' },
+      { id: 'd7', fonte: 'condominio', categoria: 'moradia', nome: 'Condomínio', valor: 1043.2, vencimento: dd(16), codigo: '55555555556666666666777777777788888888888888888', tipoCodigo: 'linha' },
+      { id: 'd8', fonte: 'comgas', categoria: 'consumo', nome: 'Gás', valor: 57.9, vencimento: dd(-6), pago: dd(-7), origemPago: 'email' },
+      { id: 'd9', fonte: 'aluguel', categoria: 'moradia', nome: 'Boleto de outro inquilino', valor: 1500, vencimento: dd(2), naoPague: 'Boleto de outro pagador (EMPRESA EXEMPLO).' },
+      { id: 'p1', fonte: 'aluguel', categoria: 'moradia', nome: 'Aluguel + IPTU', valor: 2987.65, vencimento: dd(31), previsto: true }
+    ];
+    S.demoEstado = { regras: [], confirmacoes: {}, marcasContas: {} };
+    S.demoContas = { em: new Date(Date.now() - 14 * 6e4).toISOString(), snapshot: { contas: contas, robo: { avisos: [] } } };
+    iniciar({ token: 'demo', pessoa: 'heleno', estado: clone(S.demoEstado), contas: S.demoContas, versao: 1, historico: [] });
+  }
+  if (DEMO) {
+    // sem servidor: operar() aplica a mudanca na tela e o "servidor" daqui so devolve o mesmo estado
+    api = function (q) {
+      return new Promise(function (res) {
+        setTimeout(function () {
+          if (q.acao === 'operar') { try { aplicarOp(S.demoEstado, q.op); } catch (x) {} return res({ ok: true, estado: clone(S.demoEstado), contas: S.demoContas, versao: S.versao + 1, texto: 'demo' }); }
+          res({ ok: false, erro: 'Modo demonstração' });
+        }, 150);
+      });
+    };
+  }
+
   // ---------- comeco ----------
   try { var ult = localStorage.getItem('casal-pessoa'); if (ult === 'heleno' || ult === 'ma') L.pessoa = ult; } catch (x) {}
-  api({ acao: 'status' }).then(function (r) { L.pins = r.pins; if (L.pessoa) { L.modo = r.pins[L.pessoa] ? 'entrar' : 'criar'; telaLogin(); } }).catch(function () {});
+  if (!DEMO) api({ acao: 'status' }).then(function (r) { L.pins = r.pins; if (L.pessoa) { L.modo = r.pins[L.pessoa] ? 'entrar' : 'criar'; telaLogin(); } }).catch(function () {});
   L.modo = 'entrar'; telaLogin();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () {});
+  if (DEMO) demoIniciar();
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !DEMO) navigator.serviceWorker.register('sw.js').catch(function () {});
   window.__casal = S; // para os testes automaticos
 })();

@@ -37,6 +37,18 @@
     if (usados.indexOf(id) >= 0) throw Invalido('Identificador repetido');
     return id;
   }
+  // divisao.boleto aceita texto ('boleto') ou lista (['boleto','condominio']): o grupo do boleto do ape
+  function idsBoleto(D) { var b = D && D.boleto; return Array.isArray(b) ? b : (b ? [b] : []); }
+  // Protecao da migracao das contas (aluguel e condominio separados a partir de estado.contasDesde):
+  //  'fora'     = o mes e anterior ao inicio da conta (ela nao existia): nada de valor nem confirmacao;
+  //  'semValor' = conta do grupo do boleto num mes ANTERIOR a migracao (o boleto antigo ainda e o combinado):
+  //               pode confirmar, mas SEM trocar o valor (senao o condominio some do mes);
+  //  null       = normal.
+  function guardaMigracao(e, rg, m) {
+    if (rg.inicio && m < rg.inicio.slice(0, 7) && !(e.confirmacoes && e.confirmacoes[rg.id + '|' + m])) return 'fora';
+    if (e.contasDesde && m < e.contasDesde && idsBoleto(e.divisao).indexOf(rg.id) >= 0) return 'semValor';
+    return null;
+  }
   function novoId(prefixo) { return prefixo + '-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36); }
 
   var OPS = {
@@ -69,6 +81,7 @@
       var cf = { por: o.autor || null };
       if (o.valor != null) cf.valor = num(o.valor, 'valor');
       if (o.data) cf.data = data(o.data);
+      if (o.pagoEm) cf.pagoEm = data(o.pagoEm); // quando foi pago (so informacao; o motor ignora, nao muda o ciclo do movimento)
       e.confirmacoes[id] = cf;
       var v = cf.valor != null ? cf.valor : M.valorDoMes(rg, m).valor;
       return (rg.tipo === 'entrada' ? 'marcou como recebido: ' : 'marcou como pago: ') + rg.nome + ' de ' + mesCurto(m) + (v != null ? ' (' + brl(v) + ')' : '');
@@ -118,10 +131,35 @@
       e.regras.push(rg);
       return 'criou a conta ' + nome + ' (' + brl(v) + ', dia ' + dia + ')';
     },
+    // Marca feita NO APP na tela "A pagar" (item do robo de boletos). Com regra: faz o mesmo que confirmar/desconfirmar
+    // (sem lancar conflito se ja estava assim) e guarda a marca em estado.marcasContas para o robo consumir.
+    // Sem regra (fonte fora do mapa): so registra a marca.
+    marcarConta: function (e, o) {
+      var id = String(o.itemId == null ? '' : o.itemId);
+      if (!/^[A-Za-z0-9:|._-]{1,80}$/.test(id) || id === '__proto__') throw Invalido('Conta invalida');
+      if (typeof o.pago !== 'boolean') throw Invalido('Pago ou nao pago?');
+      var pago = o.pago, dt = o.data ? data(o.data) : null, txt, nome = String(o.nome || 'uma conta').slice(0, 40);
+      if (o.regra) {
+        var rg = regra(e, o.regra), m = mes(o.mes), chave = rg.id + '|' + m, ja = !!(e.confirmacoes && e.confirmacoes[chave]);
+        var g = guardaMigracao(e, rg, m);
+        if (pago) {
+          if (g === 'fora') txt = 'marcou como pago: ' + rg.nome + ' de ' + mesCurto(m);
+          else if (!ja && M.valorDoMes(rg, m).valor == null) txt = 'marcou como pago: ' + rg.nome + ' de ' + mesCurto(m) + ' (sem valor ainda: fica só a marca)';
+          else if (ja) txt = 'marcou como pago: ' + rg.nome + ' de ' + mesCurto(m) + ' (já estava confirmada)';
+          // a confirmacao do app NUNCA carrega valor (o valor so entra pela travaValor do robo) nem muda a data do movimento
+          else txt = OPS.confirmar(e, { regra: rg.id, mes: m, pagoEm: dt, autor: o.autor });
+        } else txt = ja ? OPS.desconfirmar(e, { regra: rg.id, mes: m }) : 'desmarcou ' + rg.nome + ' de ' + mesCurto(m);
+      } else txt = (pago ? 'marcou como pago: ' : 'desmarcou: ') + nome;
+      var marcas = e.marcasContas = e.marcasContas || {};
+      marcas[id] = { pago: pago, data: dt, quando: new Date().toISOString() };
+      var ids = Object.keys(marcas);
+      if (ids.length > 200) ids.sort(function (a, b) { return marcas[a].quando < marcas[b].quando ? -1 : 1; }).slice(0, ids.length - 200).forEach(function (k) { delete marcas[k]; });
+      return txt;
+    },
     // Encerrar uma recorrencia: o ultimo mes que vale. O historico fica.
     encerrar: function (e, o) {
       var rg = regra(e, o.regra), m = mes(o.ultimoMes);
-      if (e.divisao && (e.divisao.cartaoMa === rg.id || e.divisao.boleto === rg.id || e.divisao.receitasMa.indexOf(rg.id) >= 0))
+      if (e.divisao && (e.divisao.cartaoMa === rg.id || idsBoleto(e.divisao).indexOf(rg.id) >= 0 || e.divisao.receitasMa.indexOf(rg.id) >= 0))
         throw Invalido(rg.nome + ' faz parte da regra de divisão e não pode ser encerrada aqui');
       M.encerrar(rg, m);
       return 'encerrou ' + rg.nome + ' a partir de ' + mesCurto(M.somaMeses(m, 1));
@@ -134,5 +172,39 @@
     if (!f) throw Invalido('Operacao desconhecida');
     return f(estado, op);
   }
-  return { aplicar: aplicar, tipos: Object.keys(OPS), brl: brl, mesCurto: mesCurto };
+  // Migracao "Contas" -> app do casal (admin migrarContas; NAO e uma operacao do app). Os valores vem por parametro,
+  // nunca daqui. Idempotente: rodar 2x com os mesmos parametros deixa o estado igual ao de 1x.
+  //  - boleto vira "Aluguel + IPTU" (valor novo de 'desde' em diante); cria condominio (dia 10) e gas (sem valor ainda);
+  //  - divisao.boleto = ['boleto','condominio']; divisao.outras += 'gas'; estado.contasDesde = 'desde'.
+  function migrarContas(e, p) {
+    p = p || {};
+    var desde = mes(p.desde), alu = num(p.aluguel, 'aluguel'), con = num(p.condominio, 'condominio');
+    if (!(alu > 0) || !(con > 0)) throw Invalido('Aluguel e condominio precisam ser maiores que zero');
+    var primeira = !e.contasDesde;
+    function vig(rg, valor, cortaDepois) {
+      rg.vigencias = (rg.vigencias || []).filter(function (v) { return cortaDepois ? v.desde < desde : v.desde !== desde; });
+      rg.vigencias.push({ desde: desde, valor: valor });
+      rg.vigencias.sort(function (a, b) { return a.desde < b.desde ? -1 : 1; });
+    }
+    var rb = regra(e, 'boleto');
+    rb.nome = 'Aluguel + IPTU';
+    vig(rb, alu, primeira);
+    if (primeira && rb.porMes) Object.keys(rb.porMes).forEach(function (m) { // valores antigos (combinados) de 'desde' em diante saem
+      if (m >= desde) { delete rb.porMes[m].valor; if (!rb.porMes[m].data) delete rb.porMes[m]; }
+    });
+    var rc = null, rgas = null;
+    e.regras.forEach(function (x) { if (x.id === 'condominio') rc = x; if (x.id === 'gas') rgas = x; });
+    if (!rc) { rc = { id: 'condominio', nome: 'Condomínio', caixa: 'heleno', dono: 'casa', tipo: 'saida', casa: true, grupo: 'fixa', data: { dia: 10 }, inicio: desde, vigencias: [], porMes: {} }; e.regras.push(rc); }
+    vig(rc, con, false);
+    if (!rgas) e.regras.push({ id: 'gas', nome: 'Gás (Comgás)', caixa: 'heleno', dono: 'casa', tipo: 'saida', casa: true, grupo: 'fixa', estimado: true, data: { dia: 15 }, inicio: desde, vigencias: [], porMes: {} });
+    e.divisao = e.divisao || {};
+    var lista = idsBoleto(e.divisao).slice();
+    ['boleto', 'condominio'].forEach(function (id) { if (lista.indexOf(id) < 0) lista.push(id); });
+    e.divisao.boleto = lista;
+    e.divisao.outras = e.divisao.outras || [];
+    if (e.divisao.outras.indexOf('gas') < 0) e.divisao.outras.push('gas');
+    e.contasDesde = desde;
+    return 'migrou aluguel, condomínio e gás para contas separadas a partir de ' + mesCurto(desde);
+  }
+  return { aplicar: aplicar, tipos: Object.keys(OPS), brl: brl, mesCurto: mesCurto, idsBoleto: idsBoleto, guardaMigracao: guardaMigracao, migrarContas: migrarContas };
 });
